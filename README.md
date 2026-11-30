@@ -15,6 +15,9 @@ offline and cross-compiles easily.
   previous curve/profile automatically.
 - **Status** – platform profile, power profile, CPU governor, fan RPM, temps.
 - **Set platform profile** – `low-power`, `balanced`, `performance`, `custom`.
+- **Raw EC fan level 0–10** – bypass the driver's level-3 clamp through `/dev/mem`.
+  Level 0 stops both fans; level 1 is about 1700/1600 RPM. Use only while idle;
+  there is no automatic thermal ramp.
 
 ## Requirements
 
@@ -42,7 +45,13 @@ fan quiet on        # enter quiet (night) mode
 fan quiet off       # restore previous state
 fan max 60          # max fan for 60s, then restore
 fan profile balanced
+fan level           # show current raw EC level
+fan level 1         # set all ten EC points to level 1 (~1700/1600 rpm)
+fan level 0         # stop both fans
 ```
+
+The TUI has a **Fan level ›** page on the dashboard (also in Advanced) showing
+the firmware RPM ladder for each level and the active level.
 
 ## Build from source
 
@@ -67,3 +76,6 @@ GitHub release. `install.sh` downloads `releases/latest/download/fan-linux-<arch
   returns to normal when you leave quiet mode.
 - All changes are reversible: `quiet off` and the end of `max` restore the
   saved profile and fan curve.
+- A raw fan level below 3 needs the `custom` platform profile and `/dev/mem`
+  access. `power-profiles-daemon` may reset the profile to `low-power`, which
+  makes the EC ignore the raw table; re-apply the level if that happens.

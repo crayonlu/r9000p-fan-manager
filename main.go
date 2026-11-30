@@ -17,6 +17,7 @@ Usage:
   fan quiet on|off       Night/quiet mode: power-saver + gentle fan curve
   fan max [seconds]      Max fan for N seconds (default 60), then restore
   fan profile <name>     Set platform profile: low-power|balanced|performance|custom
+  fan level [<0-10>]     Show or set raw EC fan level (0=off, 1=1700 rpm)
   fan version            Show version
 
 Run as a normal user; the tool re-execs itself with sudo when needed.
@@ -33,6 +34,20 @@ func printStatus() {
 	st := readStatus(hw)
 	fmt.Printf("profile : %s\npower   : %s\ngovernor: %s\nfan     : %d/%d RPM\ntemp    : %d/%d C\n",
 		st.Profile, st.PPD, st.Governor, st.Fan1, st.Fan2, st.Temp1, st.Temp2)
+}
+
+func printECLevel() {
+	levels, err := readECLevels()
+	if err != nil {
+		die(err)
+	}
+	r1, r2 := levelRPMs()
+	active := activeECLevel(levels)
+	fmt.Printf("profile : %s\n", readStr(profilePath()))
+	fmt.Printf("level   : %d (EC points %v)\n", active, levels)
+	if active >= 0 {
+		fmt.Printf("rpm     : %s / %s\n", rpmForLevel(r1, active), rpmForLevel(r2, active))
+	}
 }
 
 func main() {
@@ -96,6 +111,25 @@ func main() {
 			die(e)
 		}
 		fmt.Printf("profile set to %s\n", args[1])
+	case "level":
+		ensureRoot()
+		if len(args) == 1 {
+			printECLevel()
+			return
+		}
+		if len(args) != 2 {
+			fmt.Println("usage: fan level [<0-10>]")
+			os.Exit(1)
+		}
+		level, err := strconv.Atoi(args[1])
+		if err != nil || level < 0 || level > 10 {
+			fmt.Println("fan level must be 0..10")
+			os.Exit(1)
+		}
+		if e := setECLevel(level); e != nil {
+			die(e)
+		}
+		fmt.Printf("fan level set to %d\n", level)
 	case "version", "-v", "--version":
 		fmt.Println("fan", version)
 	case "help", "-h", "--help":

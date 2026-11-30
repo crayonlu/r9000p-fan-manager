@@ -15,6 +15,7 @@ const (
 	vDash viewKind = iota
 	vAdv
 	vSensors
+	vLevels
 )
 
 type tickMsg time.Time
@@ -46,6 +47,7 @@ var advItems = []advItem{
 	{"Fan curve · max", "curve:max"},
 	{"CPU governor · powersave", "gov:powersave"},
 	{"CPU governor · performance", "gov:performance"},
+	{"Fan level · raw EC 0-10 ›", "levels"},
 	{"Sensors ›", "sensors"},
 	{"Diagnostics (raw values)", "diag"},
 	{"‹ Back", "back"},
@@ -60,6 +62,7 @@ type model struct {
 	curAdv    int
 	sensors   []Sensor
 	curSens   int
+	curLevel  int
 	toast     string
 	toastErr  bool
 	busy      bool
@@ -130,6 +133,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateDash(msg)
 		case vAdv:
 			return m.updateAdv(msg)
+		case vLevels:
+			return m.updateLevels(msg)
 		default:
 			return m.updateSensors(msg)
 		}
@@ -144,7 +149,7 @@ func (m model) updateDash(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.curDash--
 		}
 	case "down", "j":
-		if m.curDash < 4 {
+		if m.curDash < 5 {
 			m.curDash++
 		}
 	case "q", "ctrl+c", "esc":
@@ -168,6 +173,9 @@ func (m model) updateDash(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 4:
 			m.v = vAdv
 			m.curAdv = 0
+		case 5:
+			m.v = vLevels
+			m.curLevel = currentECLevelSelection()
 		}
 		m.st = readStatus(m.hw)
 	}
@@ -202,6 +210,9 @@ func (m model) updateAdv(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case strings.HasPrefix(it.kind, "gov:"):
 			setGovernor(strings.TrimPrefix(it.kind, "gov:"))
 			m.toast = "governor: " + strings.TrimPrefix(it.kind, "gov:")
+		case it.kind == "levels":
+			m.v = vLevels
+			m.curLevel = currentECLevelSelection()
 		case it.kind == "sensors":
 			m.sensors = readSensors()
 			m.curSens = 0
@@ -232,6 +243,29 @@ func (m model) updateSensors(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m model) updateLevels(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "up", "k":
+		if m.curLevel > 0 {
+			m.curLevel--
+		}
+	case "down", "j":
+		if m.curLevel < 10 {
+			m.curLevel++
+		}
+	case "esc", "left", "h", "backspace":
+		m.v = vAdv
+		return m, nil
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "enter":
+		level := m.curLevel
+		m.toast, m.toastErr = apply(func() error { return setECLevel(level) },
+			fmt.Sprintf("fan level %d applied", level))
 	}
 	return m, nil
 }
@@ -315,6 +349,8 @@ func (m model) View() string {
 		return m.viewAdv()
 	case vSensors:
 		return m.viewSensors()
+	case vLevels:
+		return m.viewLevels()
 	default:
 		return m.viewDash()
 	}
@@ -347,6 +383,7 @@ func (m model) viewDash() string {
 	b.WriteString("\n" + stMuted.Render("Actions") + "\n")
 	b.WriteString(m.rowLine(3, "Max fan 30s     spin to max, then restore", false) + "\n")
 	b.WriteString(m.rowLine(4, "Advanced ›      sensors · fan curve · profile", false) + "\n")
+	b.WriteString(m.rowLine(5, "Fan level ›      raw EC 0-10, 0 = off", false) + "\n")
 	b.WriteString(div + "\n")
 
 	if m.busy {
@@ -461,6 +498,57 @@ func (m model) viewSensors() string {
 		pos = fmt.Sprintf("%d/%d", m.curSens+1, n)
 	}
 	b.WriteString(spread(stMuted.Render("↑↓ scroll   esc/← back   q quit"), stMuted.Render(pos), w) + "\n")
+	return b.String()
+}
+
+func (m model) viewLevels() string {
+	w := m.width()
+	div := stDiv.Render(strings.Repeat("─", w))
+	r1, r2 := levelRPMs()
+	levels, err := readECLevels()
+	active := -1
+	if err == nil {
+		active = activeECLevel(levels)
+	}
+
+	var b strings.Builder
+	b.WriteString(spread(stTitle.Render("R9000P Fan · Fan Level"), stMuted.Render("esc back"), w) + "\n")
+	b.WriteString(div + "\n")
+	b.WriteString(stMuted.Render("EC raw level 0-10 · custom profile required") + "\n")
+
+	for i := 0; i <= 10; i++ {
+		mark := "  "
+		if i == m.curLevel {
+			mark = "▸ "
+		}
+		check := "  "
+		if i == active {
+			check = "● "
+		}
+		rpm1, rpm2 := rpmForLevel(r1, i), rpmForLevel(r2, i)
+		line := fmt.Sprintf("%s%sL%-2d  fan1 %5s  fan2 %5s rpm", mark, check, i, rpm1, rpm2)
+		switch {
+		case i == m.curLevel:
+			b.WriteString(stSel.Render(line) + "\n")
+		case i == active:
+			b.WriteString(stActive.Render(line) + "\n")
+		default:
+			b.WriteString(line + "\n")
+		}
+	}
+
+	b.WriteString(div + "\n")
+	b.WriteString(stYellow.Render("L0 stops both fans — use only while idle") + "\n")
+	if m.toast != "" {
+		st := stGreen
+		if m.toastErr {
+			st = stRed
+		}
+		b.WriteString(st.Render(m.toast) + "\n")
+	} else {
+		b.WriteString("\n")
+	}
+	b.WriteString(stMuted.Render("↑↓ move   ↵ apply   esc/← back   q quit") + "\n")
 	return b.String()
 }
 

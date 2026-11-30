@@ -34,8 +34,16 @@ Advanced (esc back)
 ├─ Platform profile: low-power / balanced / performance / custom
 ├─ Fan curve: default(EC) / quiet / max
 ├─ CPU governor: powersave / performance
+├─ Fan level · raw EC 0-10 ›
 ├─ Diagnostics: show raw values
 └─ ‹ Back
+```
+
+Fan level (esc back)
+├─ Header: EC raw level, custom profile required
+├─ L0..L10 with firmware RPM ladder for both fans
+├─ ● marks the active level, ▸ marks the cursor
+└─ Warning: L0 stops both fans — use only while idle
 ```
 
 ## Colour semantics
