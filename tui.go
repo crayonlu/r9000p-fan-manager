@@ -16,6 +16,7 @@ const (
 	vAdv
 	vSensors
 	vLevels
+	vRes
 )
 
 type tickMsg time.Time
@@ -48,30 +49,34 @@ var advItems = []advItem{
 	{"CPU governor · powersave", "gov:powersave"},
 	{"CPU governor · performance", "gov:performance"},
 	{"Fan level · raw EC 0-10 ›", "levels"},
+	{"Resources detail ›", "resdetail"},
 	{"Sensors ›", "sensors"},
 	{"Diagnostics (raw values)", "diag"},
 	{"‹ Back", "back"},
 }
 
 type model struct {
-	v         viewKind
-	w, h      int
-	hw        string
-	st        Status
-	curDash   int
-	curAdv    int
-	sensors   []Sensor
-	curSens   int
-	curLevel  int
-	toast     string
-	toastErr  bool
-	busy      bool
-	busyMsg   string
-	countdown int
-	cancel    chan struct{}
-	updated   time.Time
-	res       Resources
-	sampler   resourceSampler
+	v          viewKind
+	w, h       int
+	hw         string
+	st         Status
+	curDash    int
+	curAdv     int
+	sensors    []Sensor
+	curSens    int
+	curLevel   int
+	toast      string
+	toastErr   bool
+	busy       bool
+	busyMsg    string
+	countdown  int
+	cancel     chan struct{}
+	updated    time.Time
+	res        Resources
+	sampler    resourceSampler
+	det        ResourcesDetail
+	detSampler detailSampler
+	resOffset  int
 }
 
 func newModel(hw string) model {
@@ -105,6 +110,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.res = m.sampler.sample(m.hw)
 		if m.v == vSensors {
 			m.sensors = readSensors()
+		}
+		if m.v == vRes {
+			m.det = m.detSampler.sample()
 		}
 		m.updated = time.Now()
 		if m.busy && m.countdown > 0 {
@@ -140,6 +148,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateAdv(msg)
 		case vLevels:
 			return m.updateLevels(msg)
+		case vRes:
+			return m.updateRes(msg)
 		default:
 			return m.updateSensors(msg)
 		}
@@ -218,6 +228,10 @@ func (m model) updateAdv(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case it.kind == "levels":
 			m.v = vLevels
 			m.curLevel = currentECLevelSelection()
+		case it.kind == "resdetail":
+			m.resOffset = 0
+			m.det = m.detSampler.sample()
+			m.v = vRes
 		case it.kind == "sensors":
 			m.sensors = readSensors()
 			m.curSens = 0
@@ -356,6 +370,8 @@ func (m model) View() string {
 		return m.viewSensors()
 	case vLevels:
 		return m.viewLevels()
+	case vRes:
+		return m.viewRes()
 	default:
 		return m.viewDash()
 	}
@@ -543,6 +559,135 @@ func (m model) viewSensors() string {
 	if n > 0 {
 		pos = fmt.Sprintf("%d/%d", m.curSens+1, n)
 	}
+	b.WriteString(spread(stMuted.Render("↑↓ scroll   esc/← back   q quit"), stMuted.Render(pos), w) + "\n")
+	return b.String()
+}
+
+func (m model) updateRes(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "up", "k":
+		if m.resOffset > 0 {
+			m.resOffset--
+		}
+	case "down", "j":
+		if m.resOffset < len(m.detailLines())-1 {
+			m.resOffset++
+		}
+	case "esc", "left", "h", "backspace":
+		m.v = vAdv
+		return m, nil
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+// detailLines renders the full resources detail page as a flat list of lines.
+func (m model) detailLines() []string {
+	r, d := m.res, m.det
+	var lines []string
+
+	lines = append(lines, stMuted.Render("CPU"))
+	cpuPct := "—"
+	if r.CPUPercent >= 0 {
+		cpuPct = fmt.Sprintf("%.0f%%", r.CPUPercent)
+	}
+	sum := fmt.Sprintf("  total %s %-4s %6.2fGHz", barPct(r.CPUPercent), cpuPct, float64(r.CPUMHz)/1000)
+	if r.CPUPowerW >= 0 {
+		sum += fmt.Sprintf("  pkg %.0fW", r.CPUPowerW)
+	}
+	lines = append(lines, sum)
+	for i, p := range d.PerCorePct {
+		mhz := 0
+		if i < len(d.PerCoreMHz) {
+			mhz = d.PerCoreMHz[i]
+		}
+		pct := "—"
+		if p >= 0 {
+			pct = fmt.Sprintf("%.0f%%", p)
+		}
+		lines = append(lines, fmt.Sprintf("  c%-2d %s %-4s %4dMHz", i, barPct(p), pct, mhz))
+	}
+
+	lines = append(lines, stMuted.Render("Memory"))
+	memPct := 0.0
+	if r.MemTotal > 0 {
+		memPct = float64(r.MemUsed) * 100 / float64(r.MemTotal)
+	}
+	lines = append(lines, fmt.Sprintf("  %s %3.0f%%  %s/%s  cached %s",
+		barPct(memPct), memPct, humanGiB(r.MemUsed), humanGiB(r.MemTotal), humanGiB(d.MemCached)))
+	if d.SwapTotal > 0 {
+		lines = append(lines, fmt.Sprintf("  swap %s/%s", humanGiB(d.SwapUsed), humanGiB(d.SwapTotal)))
+	} else {
+		lines = append(lines, "  swap none")
+	}
+
+	lines = append(lines, stMuted.Render("GPU"))
+	if r.GPUAvailable {
+		pw := "—"
+		if r.GPUPowerW >= 0 {
+			pw = fmt.Sprintf("%.0fW", r.GPUPowerW)
+		}
+		lines = append(lines, fmt.Sprintf("  %s %3.0f%%  %s/%s  %d°C  %s  %dMHz",
+			barPct(r.GPUPercent), r.GPUPercent, humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal),
+			r.GPUTemp, pw, r.GPUClockMHz))
+	} else {
+		lines = append(lines, stMuted.Render("  nvidia-smi unavailable (driver N/A)"))
+	}
+
+	lines = append(lines, stMuted.Render("Disk"))
+	lines = append(lines, fmt.Sprintf("  read %s  write %s", humanRate(d.DiskReadBps), humanRate(d.DiskWriteBps)))
+
+	lines = append(lines, stMuted.Render("Network"))
+	if len(d.Net) == 0 {
+		lines = append(lines, "  —")
+	}
+	for _, n := range d.Net {
+		lines = append(lines, fmt.Sprintf("  %-8s rx %s  tx %s", n.Name, humanRate(n.RxBps), humanRate(n.TxBps)))
+	}
+
+	lines = append(lines, stMuted.Render("Battery"))
+	if d.Battery.Present {
+		pw := ""
+		if d.Battery.PowerW >= 0 {
+			pw = fmt.Sprintf("  %.1fW", d.Battery.PowerW)
+		}
+		lines = append(lines, fmt.Sprintf("  %d%%  %s%s", d.Battery.Capacity, d.Battery.Status, pw))
+	} else {
+		lines = append(lines, "  no battery")
+	}
+	return lines
+}
+
+func (m model) viewRes() string {
+	w := m.width()
+	div := stDiv.Render(strings.Repeat("─", w))
+	lines := m.detailLines()
+
+	visible := m.h - 6
+	if visible < 5 {
+		visible = 5
+	}
+	off := m.resOffset
+	if off > len(lines)-visible {
+		off = len(lines) - visible
+	}
+	if off < 0 {
+		off = 0
+	}
+	end := off + visible
+	if end > len(lines) {
+		end = len(lines)
+	}
+
+	var b strings.Builder
+	b.WriteString(spread(stTitle.Render("R9000P Fan · Resources"), stMuted.Render("esc back"), w) + "\n")
+	b.WriteString(div + "\n")
+	for _, ln := range lines[off:end] {
+		b.WriteString(ln + "\n")
+	}
+	b.WriteString(div + "\n")
+	pos := fmt.Sprintf("%d-%d/%d", off+1, end, len(lines))
 	b.WriteString(spread(stMuted.Render("↑↓ scroll   esc/← back   q quit"), stMuted.Render(pos), w) + "\n")
 	return b.String()
 }

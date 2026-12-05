@@ -23,6 +23,8 @@ type Resources struct {
 	GPUMemUsed   uint64  // bytes
 	GPUMemTotal  uint64  // bytes
 	GPUPowerW    float64 // -1 when unavailable
+	GPUTemp      int
+	GPUClockMHz  int
 }
 
 type cpuTimes struct{ busy, idle uint64 }
@@ -168,7 +170,7 @@ func readRAPL() (energy, maxRange uint64, ok bool) {
 
 func readGPUInto(r *Resources) {
 	out, err := exec.Command("nvidia-smi",
-		"--query-gpu=utilization.gpu,memory.used,memory.total,power.draw",
+		"--query-gpu=utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,clocks.sm",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return // GPUAvailable stays false (driver missing / NVML mismatch)
@@ -190,6 +192,14 @@ func readGPUInto(r *Resources) {
 	r.GPUMemTotal = total * 1024 * 1024
 	if pw, e := parseFloatField(f[3]); e == nil {
 		r.GPUPowerW = pw
+	}
+	if len(f) >= 6 {
+		if t, e := parseFloatField(f[4]); e == nil {
+			r.GPUTemp = int(t)
+		}
+		if c, e := parseFloatField(f[5]); e == nil {
+			r.GPUClockMHz = int(c)
+		}
 	}
 }
 
