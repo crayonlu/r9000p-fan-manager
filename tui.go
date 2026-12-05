@@ -70,10 +70,14 @@ type model struct {
 	countdown int
 	cancel    chan struct{}
 	updated   time.Time
+	res       Resources
+	sampler   resourceSampler
 }
 
 func newModel(hw string) model {
-	return model{hw: hw, st: readStatus(hw), updated: time.Now()}
+	m := model{hw: hw, st: readStatus(hw), updated: time.Now()}
+	m.res = m.sampler.sample(hw) // prime the delta state; CPU% shows "—" until the next tick
+	return m
 }
 
 func (m model) Init() tea.Cmd { return tick() }
@@ -98,6 +102,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tickMsg:
 		m.st = readStatus(m.hw)
+		m.res = m.sampler.sample(m.hw)
 		if m.v == vSensors {
 			m.sensors = readSensors()
 		}
@@ -356,6 +361,45 @@ func (m model) View() string {
 	}
 }
 
+// resourceSection renders the compact CPU / MEM / GPU usage block.
+func (m model) resourceSection() string {
+	r := m.res
+	var b strings.Builder
+	b.WriteString(stMuted.Render("Resources") + "\n")
+
+	cpuPct := "—"
+	if r.CPUPercent >= 0 {
+		cpuPct = fmt.Sprintf("%.0f%%", r.CPUPercent)
+	}
+	cpuExtra := ""
+	if r.CPUMHz > 0 {
+		cpuExtra += fmt.Sprintf("  %.1fGHz", float64(r.CPUMHz)/1000)
+	}
+	if r.CPUPowerW >= 0 {
+		cpuExtra += fmt.Sprintf("  %.0fW", r.CPUPowerW)
+	}
+	b.WriteString(fmt.Sprintf("CPU  %s %-4s%s\n", barPct(r.CPUPercent), cpuPct, cpuExtra))
+
+	memPct := 0.0
+	if r.MemTotal > 0 {
+		memPct = float64(r.MemUsed) * 100 / float64(r.MemTotal)
+	}
+	b.WriteString(fmt.Sprintf("MEM  %s %-4s  %s/%s\n", barPct(memPct),
+		fmt.Sprintf("%.0f%%", memPct), humanGiB(r.MemUsed), humanGiB(r.MemTotal)))
+
+	if r.GPUAvailable {
+		gpuExtra := ""
+		if r.GPUPowerW >= 0 {
+			gpuExtra = fmt.Sprintf("  %.0fW", r.GPUPowerW)
+		}
+		b.WriteString(fmt.Sprintf("GPU  %s %-4s  %s/%s%s\n", barPct(r.GPUPercent),
+			fmt.Sprintf("%.0f%%", r.GPUPercent), humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal), gpuExtra))
+	} else {
+		b.WriteString(stMuted.Render("GPU  —  nvidia-smi unavailable (driver N/A)") + "\n")
+	}
+	return b.String()
+}
+
 func (m model) viewDash() string {
 	w := m.width()
 	div := stDiv.Render(strings.Repeat("─", w))
@@ -368,6 +412,8 @@ func (m model) viewDash() string {
 	b.WriteString(fmt.Sprintf("TEMP %s / %s      POWER %s\n",
 		tempStyle(m.st.Temp1).Render(fmt.Sprintf("CPU %d°C", m.st.Temp1)),
 		tempStyle(m.st.Temp2).Render(fmt.Sprintf("GPU %d°C", m.st.Temp2)), m.st.PPD))
+	b.WriteString(div + "\n")
+	b.WriteString(m.resourceSection())
 	b.WriteString(div + "\n")
 
 	active := currentMode(m.st)
