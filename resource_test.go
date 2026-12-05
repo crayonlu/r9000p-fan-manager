@@ -48,7 +48,7 @@ func TestResourceSectionRender(t *testing.T) {
 	// CPU% unknown yet and GPU unavailable must degrade gracefully.
 	m.res = Resources{CPUPercent: -1, MemTotal: 32 << 30, GPUAvailable: false}
 	out = m.resourceSection()
-	if !strings.Contains(out, "—") {
+	if !strings.Contains(out, "--") {
 		t.Errorf("want unknown CPU marker, got:\n%s", out)
 	}
 	if !strings.Contains(out, "unavailable") {

@@ -219,8 +219,9 @@ func parseUintField(s string) (uint64, error) {
 	return strconv.ParseUint(s, 10, 64)
 }
 
-// barPct renders a 10-cell usage bar for a 0-100 percentage. A negative value
-// (not yet measured) renders as an empty bar.
+// barPct renders a 10-cell usage bar for a 0-100 percentage. It uses ASCII
+// glyphs ('#' filled, '-' empty) so the width is unambiguous in every terminal
+// (East Asian "ambiguous width" block characters otherwise break alignment).
 func barPct(p float64) string {
 	n := 0
 	if p > 0 {
@@ -229,7 +230,17 @@ func barPct(p float64) string {
 	if n > 10 {
 		n = 10
 	}
-	return "[" + strings.Repeat("▓", n) + strings.Repeat("░", 10-n) + "]"
+	return "[" + strings.Repeat("#", n) + strings.Repeat("-", 10-n) + "]"
+}
+
+// pctField formats a percentage into a fixed 4-column, right-aligned field
+// ("  0%" .. "100%") so columns line up. A negative value (not measured) uses
+// "--" padded to the same width.
+func pctField(p float64) string {
+	if p < 0 {
+		return "  --"
+	}
+	return fmt.Sprintf("%3.0f%%", p)
 }
 
 func humanGiB(b uint64) string {

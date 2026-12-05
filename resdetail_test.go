@@ -74,9 +74,9 @@ func TestDetailLinesRender(t *testing.T) {
 			Battery:      BatteryInfo{Present: true, Capacity: 80, Status: "Charging", PowerW: 45},
 		},
 	}
-	out := strings.Join(m.detailLines(), "\n")
+	out := strings.Join(m.detailLines(80), "\n")
 	for _, want := range []string{
-		"CPU", "total", "c0", "c2", "Memory", "swap none", "GPU", "55°C", "1500MHz",
+		"CPU", "c0", "c2", "Memory", "swap none", "GPU", "55°C", "1500MHz",
 		"Disk", "read", "Network", "wlan0", "rx", "Battery", "80%", "Charging", "45.0W",
 	} {
 		if !strings.Contains(out, want) {
@@ -87,7 +87,7 @@ func TestDetailLinesRender(t *testing.T) {
 	// GPU unavailable + no battery must degrade gracefully.
 	m.res.GPUAvailable = false
 	m.det.Battery = BatteryInfo{}
-	out = strings.Join(m.detailLines(), "\n")
+	out = strings.Join(m.detailLines(80), "\n")
 	if !strings.Contains(out, "unavailable") || !strings.Contains(out, "no battery") {
 		t.Errorf("want graceful GPU/battery fallback:\n%s", out)
 	}

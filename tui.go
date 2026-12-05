@@ -34,6 +34,7 @@ var (
 	stRed    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	stActive = lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Bold(true)
 	stSel    = lipgloss.NewStyle().Foreground(lipgloss.Color("212")).Bold(true)
+	stResKey = lipgloss.NewStyle().Foreground(lipgloss.Color("81")).Bold(true)
 )
 
 type advItem struct{ label, kind string }
@@ -377,41 +378,79 @@ func (m model) View() string {
 	}
 }
 
+// resKeyCol is the fixed width of the leading label column. Every resource
+// row — CPU/MEM/GPU totals, per-core rows, and text rows — shares this width so
+// the content always starts at the same column.
+const resKeyCol = 5
+
+func resKey(label string) string {
+	return stResKey.Render(fmt.Sprintf("%-*s", resKeyCol, label))
+}
+
+func barStyled(p float64) string {
+	bar := barPct(p)
+	switch {
+	case p < 0:
+		return stMuted.Render(bar)
+	case p >= 85:
+		return stRed.Render(bar)
+	case p >= 70:
+		return stYellow.Render(bar)
+	default:
+		return stGreen.Render(bar)
+	}
+}
+
+// metricRow renders "LABEL [bar] pct  detail" on the shared column grid.
+func metricRow(label string, p float64, detail string) string {
+	return resKey(label) + " " + barStyled(p) + " " + pctField(p) + "  " + detail
+}
+
+// textRow renders "LABEL detail" with detail aligned to the bar column.
+func textRow(label, detail string) string {
+	return resKey(label) + " " + detail
+}
+
+func resRule(w int) string {
+	if w > 56 {
+		w = 56
+	}
+	if w < 10 {
+		w = 10
+	}
+	return stDiv.Render(strings.Repeat("-", w))
+}
+
 // resourceSection renders the compact CPU / MEM / GPU usage block.
 func (m model) resourceSection() string {
 	r := m.res
 	var b strings.Builder
 	b.WriteString(stMuted.Render("Resources") + "\n")
 
-	cpuPct := "—"
-	if r.CPUPercent >= 0 {
-		cpuPct = fmt.Sprintf("%.0f%%", r.CPUPercent)
-	}
-	cpuExtra := ""
+	freq := "--"
 	if r.CPUMHz > 0 {
-		cpuExtra += fmt.Sprintf("  %.1fGHz", float64(r.CPUMHz)/1000)
+		freq = fmt.Sprintf("%.1fGHz", float64(r.CPUMHz)/1000)
 	}
+	cpuTail := freq
 	if r.CPUPowerW >= 0 {
-		cpuExtra += fmt.Sprintf("  %.0fW", r.CPUPowerW)
+		cpuTail += fmt.Sprintf("  %.0fW", r.CPUPowerW)
 	}
-	b.WriteString(fmt.Sprintf("CPU  %s %-4s%s\n", barPct(r.CPUPercent), cpuPct, cpuExtra))
+	b.WriteString(metricRow("CPU", r.CPUPercent, cpuTail) + "\n")
 
 	memPct := 0.0
 	if r.MemTotal > 0 {
 		memPct = float64(r.MemUsed) * 100 / float64(r.MemTotal)
 	}
-	b.WriteString(fmt.Sprintf("MEM  %s %-4s  %s/%s\n", barPct(memPct),
-		fmt.Sprintf("%.0f%%", memPct), humanGiB(r.MemUsed), humanGiB(r.MemTotal)))
+	b.WriteString(metricRow("MEM", memPct, fmt.Sprintf("%s/%s", humanGiB(r.MemUsed), humanGiB(r.MemTotal))) + "\n")
 
 	if r.GPUAvailable {
-		gpuExtra := ""
+		pw := "--"
 		if r.GPUPowerW >= 0 {
-			gpuExtra = fmt.Sprintf("  %.0fW", r.GPUPowerW)
+			pw = fmt.Sprintf("%.0fW", r.GPUPowerW)
 		}
-		b.WriteString(fmt.Sprintf("GPU  %s %-4s  %s/%s%s\n", barPct(r.GPUPercent),
-			fmt.Sprintf("%.0f%%", r.GPUPercent), humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal), gpuExtra))
+		b.WriteString(metricRow("GPU", r.GPUPercent, fmt.Sprintf("%s/%s  %s", humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal), pw)) + "\n")
 	} else {
-		b.WriteString(stMuted.Render("GPU  —  nvidia-smi unavailable (driver N/A)") + "\n")
+		b.WriteString(metricRow("GPU", -1, stMuted.Render("nvidia-smi unavailable")) + "\n")
 	}
 	return b.String()
 }
@@ -570,7 +609,7 @@ func (m model) updateRes(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.resOffset--
 		}
 	case "down", "j":
-		if m.resOffset < len(m.detailLines())-1 {
+		if m.resOffset < len(m.detailLines(m.width()))-1 {
 			m.resOffset++
 		}
 	case "esc", "left", "h", "backspace":
@@ -583,78 +622,86 @@ func (m model) updateRes(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // detailLines renders the full resources detail page as a flat list of lines.
-func (m model) detailLines() []string {
+func (m model) detailLines(w int) []string {
 	r, d := m.res, m.det
 	var lines []string
+	pad := strings.Repeat(" ", resKeyCol) + " "
+	key := func(label string) string {
+		if label == "" {
+			return pad
+		}
+		return stResKey.Render(fmt.Sprintf("%-*s", resKeyCol, label)) + " "
+	}
+	row := func(label string, p float64, detail string) string {
+		return key(label) + barStyled(p) + " " + pctField(p) + "  " + detail
+	}
+	text := func(label, detail string) string { return key(label) + detail }
 
-	lines = append(lines, stMuted.Render("CPU"))
-	cpuPct := "—"
-	if r.CPUPercent >= 0 {
-		cpuPct = fmt.Sprintf("%.0f%%", r.CPUPercent)
+	freq := "--"
+	if r.CPUMHz > 0 {
+		freq = fmt.Sprintf("%.1fGHz", float64(r.CPUMHz)/1000)
 	}
-	sum := fmt.Sprintf("  total %s %-4s %6.2fGHz", barPct(r.CPUPercent), cpuPct, float64(r.CPUMHz)/1000)
+	cpuTail := freq
 	if r.CPUPowerW >= 0 {
-		sum += fmt.Sprintf("  pkg %.0fW", r.CPUPowerW)
+		cpuTail += fmt.Sprintf("  pkg %.0fW", r.CPUPowerW)
 	}
-	lines = append(lines, sum)
+	lines = append(lines, stResKey.Render("CPU"))
+	lines = append(lines, row("ALL", r.CPUPercent, cpuTail))
 	for i, p := range d.PerCorePct {
 		mhz := 0
 		if i < len(d.PerCoreMHz) {
 			mhz = d.PerCoreMHz[i]
 		}
-		pct := "—"
-		if p >= 0 {
-			pct = fmt.Sprintf("%.0f%%", p)
-		}
-		lines = append(lines, fmt.Sprintf("  c%-2d %s %-4s %4dMHz", i, barPct(p), pct, mhz))
+		lines = append(lines, row(fmt.Sprintf("c%d", i), p, fmt.Sprintf("%dMHz", mhz)))
 	}
+	lines = append(lines, resRule(w))
 
-	lines = append(lines, stMuted.Render("Memory"))
+	lines = append(lines, stResKey.Render("Memory"))
 	memPct := 0.0
 	if r.MemTotal > 0 {
 		memPct = float64(r.MemUsed) * 100 / float64(r.MemTotal)
 	}
-	lines = append(lines, fmt.Sprintf("  %s %3.0f%%  %s/%s  cached %s",
-		barPct(memPct), memPct, humanGiB(r.MemUsed), humanGiB(r.MemTotal), humanGiB(d.MemCached)))
+	lines = append(lines, row("", memPct, fmt.Sprintf("%s/%s  cached %s",
+		humanGiB(r.MemUsed), humanGiB(r.MemTotal), humanGiB(d.MemCached))))
 	if d.SwapTotal > 0 {
-		lines = append(lines, fmt.Sprintf("  swap %s/%s", humanGiB(d.SwapUsed), humanGiB(d.SwapTotal)))
+		lines = append(lines, text("", fmt.Sprintf("swap %s/%s", humanGiB(d.SwapUsed), humanGiB(d.SwapTotal))))
 	} else {
-		lines = append(lines, "  swap none")
+		lines = append(lines, text("", "swap none"))
 	}
 
-	lines = append(lines, stMuted.Render("GPU"))
+	lines = append(lines, stResKey.Render("GPU"))
 	if r.GPUAvailable {
-		pw := "—"
+		pw := "--"
 		if r.GPUPowerW >= 0 {
 			pw = fmt.Sprintf("%.0fW", r.GPUPowerW)
 		}
-		lines = append(lines, fmt.Sprintf("  %s %3.0f%%  %s/%s  %d°C  %s  %dMHz",
-			barPct(r.GPUPercent), r.GPUPercent, humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal),
-			r.GPUTemp, pw, r.GPUClockMHz))
+		lines = append(lines, row("", r.GPUPercent, fmt.Sprintf("%s/%s  %d°C  %s  %dMHz",
+			humanGiB(r.GPUMemUsed), humanGiB(r.GPUMemTotal), r.GPUTemp, pw, r.GPUClockMHz)))
 	} else {
-		lines = append(lines, stMuted.Render("  nvidia-smi unavailable (driver N/A)"))
+		lines = append(lines, row("", -1, stMuted.Render("nvidia-smi unavailable (driver N/A)")))
 	}
+	lines = append(lines, resRule(w))
 
-	lines = append(lines, stMuted.Render("Disk"))
-	lines = append(lines, fmt.Sprintf("  read %s  write %s", humanRate(d.DiskReadBps), humanRate(d.DiskWriteBps)))
+	lines = append(lines, stResKey.Render("Disk"))
+	lines = append(lines, text("", fmt.Sprintf("read %s  write %s", humanRate(d.DiskReadBps), humanRate(d.DiskWriteBps))))
 
-	lines = append(lines, stMuted.Render("Network"))
+	lines = append(lines, stResKey.Render("Network"))
 	if len(d.Net) == 0 {
-		lines = append(lines, "  —")
+		lines = append(lines, text("", "--"))
 	}
 	for _, n := range d.Net {
-		lines = append(lines, fmt.Sprintf("  %-8s rx %s  tx %s", n.Name, humanRate(n.RxBps), humanRate(n.TxBps)))
+		lines = append(lines, text("", fmt.Sprintf("%-8s rx %s  tx %s", n.Name, humanRate(n.RxBps), humanRate(n.TxBps))))
 	}
 
-	lines = append(lines, stMuted.Render("Battery"))
+	lines = append(lines, stResKey.Render("Battery"))
 	if d.Battery.Present {
 		pw := ""
 		if d.Battery.PowerW >= 0 {
 			pw = fmt.Sprintf("  %.1fW", d.Battery.PowerW)
 		}
-		lines = append(lines, fmt.Sprintf("  %d%%  %s%s", d.Battery.Capacity, d.Battery.Status, pw))
+		lines = append(lines, text("", fmt.Sprintf("%d%%  %s%s", d.Battery.Capacity, d.Battery.Status, pw)))
 	} else {
-		lines = append(lines, "  no battery")
+		lines = append(lines, text("", "no battery"))
 	}
 	return lines
 }
@@ -662,7 +709,7 @@ func (m model) detailLines() []string {
 func (m model) viewRes() string {
 	w := m.width()
 	div := stDiv.Render(strings.Repeat("─", w))
-	lines := m.detailLines()
+	lines := m.detailLines(w)
 
 	visible := m.h - 6
 	if visible < 5 {
